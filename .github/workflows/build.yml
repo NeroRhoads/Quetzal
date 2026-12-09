@@ -1,21 +1,54 @@
 name: Compilar Quetzal
 
 on:
+  # A mano desde Actions -> Run workflow (siempre compila)
   workflow_dispatch:
     inputs:
       rama:
         description: "Rama o commit de Firefox (release = última versión estable)"
         required: true
         default: "release"
+  # Solo, todos los días a las 5:23 a. m. (hora de México): compila únicamente si salió un Firefox nuevo
+  schedule:
+    - cron: "23 11 * * *"
 
 permissions:
   contents: write
 
 jobs:
+  revisar:
+    runs-on: ubuntu-latest
+    outputs:
+      compilar: ${{ steps.ver.outputs.compilar }}
+    steps:
+      - name: Descargar archivos de Quetzal
+        uses: actions/checkout@v4
+
+      - name: ¿Hay versión nueva de Firefox?
+        id: ver
+        run: |
+          NUEVA=$(curl -fsSL https://raw.githubusercontent.com/mozilla-firefox/firefox/release/config/milestone.txt | tail -n 1)
+          ANTERIOR=$(cat ultima-version.txt 2>/dev/null || echo "ninguna")
+          echo "Firefox en la rama release: $NUEVA"
+          echo "Última versión compilada:   $ANTERIOR"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "Ejecución manual: se compila siempre."
+            echo "compilar=true" >> "$GITHUB_OUTPUT"
+          elif [ -n "$NUEVA" ] && [ "$NUEVA" != "$ANTERIOR" ]; then
+            echo "Hay versión nueva: se compila."
+            echo "compilar=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Sin cambios: no se compila hoy."
+            echo "compilar=false" >> "$GITHUB_OUTPUT"
+          fi
+
   compilar:
+    needs: revisar
+    if: needs.revisar.outputs.compilar == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 340
     env:
+      RAMA: ${{ inputs.rama || 'release' }}
       MOZCONFIG: ${{ github.workspace }}/quetzal/mozconfig
       MOZ_SOURCE_GIT_REPO: https://github.com/mozilla-firefox/firefox
       ANDROID_HOME: /home/runner/.mozbuild/android-sdk-linux
@@ -40,7 +73,7 @@ jobs:
           mkdir firefox && cd firefox
           git init -q
           git remote add origin "$MOZ_SOURCE_GIT_REPO"
-          git fetch --depth 1 --no-tags origin "${{ inputs.rama }}"
+          git fetch --depth 1 --no-tags origin "$RAMA"
           git checkout -q FETCH_HEAD
           git log -1 --format='Commit: %H  (%cd)  %s'
           VERSION=$(tail -n 1 config/milestone.txt)
@@ -92,3 +125,15 @@ jobs:
           name: Quetzal ${{ env.VERSION }} (compilación ${{ github.run_number }})
           body: Basado en Firefox ${{ env.VERSION }}. Descarga Quetzal.apk e instálalo.
           files: Quetzal.apk
+
+      # Guarda la versión compilada. Además, este commit mantiene el repo "activo":
+      # GitHub apaga las tareas programadas de repos públicos sin actividad en 60 días.
+      - name: Anotar versión compilada
+        working-directory: quetzal
+        run: |
+          echo "$VERSION" > ultima-version.txt
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add ultima-version.txt
+          git commit -m "Quetzal compilado con Firefox $VERSION" || echo "Sin cambios que anotar"
+          git push || echo "No se pudo anotar la versión (se compilará otra vez mañana)"
