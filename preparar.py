@@ -346,10 +346,12 @@ cambiar(html_imp, r'override val mimeType = "text/html"', 'override val mimeType
         desc="selector de archivos acepta .html y .zip")
 cambiar(html_imp, r'requireNotNull\(context\.contentResolver\.openInputStream\(uri\)\)',
         'quetzalAbrirHtml(requireNotNull(context.contentResolver.openInputStream(uri)))',
-        desc="leer Bookmarks.html dentro del zip")
+        desc="leer el archivo de marcadores dentro del zip")
 ABRIR_HTML = """
 
-// Quetzal: acepta el Bookmarks.html suelto o el .zip de Google Takeout (lo busca dentro sin extraer).
+// Quetzal: acepta el archivo de marcadores suelto o el .zip de Google Takeout.
+// Dentro del zip busca cualquier .html que sea un archivo de marcadores (Bookmarks.html,
+// Marcadores.html, etc.), revisando su contenido y no su nombre, sin extraer nada.
 internal fun quetzalAbrirHtml(original: InputStream): InputStream {
     val entrada = java.io.BufferedInputStream(original)
     entrada.mark(8)
@@ -359,15 +361,19 @@ internal fun quetzalAbrirHtml(original: InputStream): InputStream {
     if (leidos < 2 || firma[0] != 'P'.code.toByte() || firma[1] != 'K'.code.toByte()) {
         return entrada
     }
-    val zip = java.util.zip.ZipInputStream(entrada)
-    while (true) {
-        val elemento = zip.nextEntry ?: break
-        if (!elemento.isDirectory && elemento.name.lowercase().endsWith("bookmarks.html")) {
-            return zip
+    java.util.zip.ZipInputStream(entrada).use { zip ->
+        while (true) {
+            val elemento = zip.nextEntry ?: break
+            val nombre = elemento.name.lowercase()
+            if (elemento.isDirectory || !(nombre.endsWith(".html") || nombre.endsWith(".htm"))) continue
+            val datos = zip.readBytes()
+            val inicio = String(datos, 0, minOf(datos.size, 4096), Charsets.UTF_8)
+            if (inicio.contains("NETSCAPE-Bookmark-file", ignoreCase = true)) {
+                return java.io.ByteArrayInputStream(datos)
+            }
         }
     }
-    zip.close()
-    throw java.io.FileNotFoundException("El zip no contiene Bookmarks.html")
+    throw java.io.FileNotFoundException("El zip no contiene un archivo de marcadores")
 }
 """
 escribir(html_imp, leer(html_imp).rstrip("\n") + "\n" + ABRIR_HTML)
